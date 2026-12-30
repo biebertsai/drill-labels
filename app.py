@@ -25,7 +25,8 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen.canvas import Canvas
 
-VERSION = "0.3.1"
+VERSION = "0.3.2"
+USAGE_NOTICE = "本程序为开源工具，旨在快速制作钻孔岩心牌及配套标签。程序完全在本机部署和运行，钻孔资料在本机处理。请遵守所在单位的数据管理及使用规定。计算结果可能存在误差，请在打印和制作岩心牌前阅读生成与核对报告，并结合原始资料人工复核最终结果。"
 ROOT = Path(__file__).resolve().parent
 LIMIT = 20 * 1024 * 1024
 EPS = 1e-7
@@ -446,6 +447,8 @@ p{{color:#415a60}}form{{margin-top:26px;background:white;border:1px solid #cbdcd
 label{{display:block;font-weight:600;margin-bottom:16px}}input{{display:block;width:100%;margin-top:6px;padding:10px;border:1px solid #9bb1b6;border-radius:6px;font:inherit}}
 .grid{{display:grid;grid-template-columns:1fr 1fr;gap:0 15px}}button{{background:#12635e;color:white;padding:12px 22px;border:0;border-radius:6px;font:inherit;cursor:pointer}}
 .alert{{white-space:pre-wrap;background:#ffeded;color:#7e2424;padding:12px;border-radius:6px;margin-top:18px}}
+.notice{{margin-top:24px;padding:14px 18px;border-left:3px solid #12635e;background:#e3eeee}}
+.notice h2{{font-size:17px;margin:0 0 6px}}.notice p{{font-size:14px;line-height:1.65;margin:0}}
 @media(max-width:540px){{main{{margin:0;padding:18px}}.grid{{grid-template-columns:1fr}}}}
 </style>
 <main><h1>钻孔标签</h1><p>上传一个钻孔数据库，下载标签 Excel、两份 A4 PDF、采样登记表和核对报告。</p>
@@ -456,7 +459,8 @@ label{{display:block;font-weight:600;margin-bottom:16px}}input{{display:block;wi
 <label>编录日期<input type="date" name="logged" required></label>
 <label>采样人<input name="sampler" maxlength="40" required></label>
 <label>采样日期<input type="date" name="sampled" required></label></div>
-<button type="submit">生成并下载 ZIP</button></form></main></html>""".encode()
+<button type="submit">生成并下载 ZIP</button></form><aside class="notice" aria-labelledby="notice-title">
+<h2 id="notice-title">使用声明</h2><p>{escape(USAGE_NOTICE)}</p></aside></main></html>""".encode()
 
 
 class Handler(BaseHTTPRequestHandler):
