@@ -7,3 +7,4 @@ local-output/
 *.zip
 !examples/DEMO01.xlsx
 !examples/DEMO01-重复样号.xlsx
+!templates/采样登记表.xlsx

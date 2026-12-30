@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+from copy import copy
 from dataclasses import dataclass
 from datetime import date, datetime
 from email import policy
@@ -24,7 +25,7 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen.canvas import Canvas
 
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 ROOT = Path(__file__).resolve().parent
 LIMIT = 20 * 1024 * 1024
 EPS = 1e-7
@@ -279,26 +280,12 @@ def make_excel(path, hole, district, groups, people, days, runs):
             source.append(("分层" if i==0 else "样品",safe(rec.key),rec.start,rec.end,
                            safe(rec.rock if i==0 else extra[0]),first,last,*(extra[:2] if i==0 else [])))
     totals = book.create_sheet("分层岩心长")
-    totals.append(("层号", "起深（m）", "止深（m）", "岩性", "岩心长（m）"))
-    run_end_row = len(runs) + 1
-    start = f"'回次核对'!$B$2:$B${run_end_row}"
-    stop = f"'回次核对'!$C$2:$C${run_end_row}"
-    core = f"'回次核对'!$D$2:$D${run_end_row}"
-
-    def cumulative(depth):
-        # A completed run contributes its measured core length. Subtracting
-        # cumulative values gives the remainder when a layer ends at a run boundary.
-        return (
-            f"SUMPRODUCT(--({depth}>={stop}-{EPS}),{core})"
-            f"+SUMPRODUCT(--({depth}>{start}+{EPS}),--({depth}<{stop}-{EPS}),"
-            f"({depth}-{start})/({stop}-{start}+({stop}={start})),{core})"
-        )
-
+    totals.append(("层号", "起深（m）", "止深（m）", "岩性", "岩心长（m）", "采取率（%）"))
     for r, (layer, *_) in enumerate(groups[0], 2):
-        formula = f"=({cumulative(f'C{r}')})-({cumulative(f'B{r}')})"
-        totals.append((safe(layer.key), layer.start, layer.end, safe(layer.rock), formula))
-    for cell in totals["E"][1:]:
-        cell.number_format = "0.00"
+        formula = core_formula(f"B{r}", f"C{r}", len(runs))
+        totals.append((safe(layer.key), layer.start, layer.end, safe(layer.rock),
+                       formula, f"=IF(C{r}>B{r},E{r}/(C{r}-B{r})*100,0)"))
+        totals.cell(r, 5).number_format = totals.cell(r, 6).number_format = "0.00"
     for sheet in (trace, source, totals):
         format_table(sheet)
     book.save(path)
@@ -318,19 +305,48 @@ def format_table(sheet):
         sheet.column_dimensions[col[0].column_letter].width=max(15,min(34,max(len(str(q.value or "")) for q in col)+4))
 
 
-def make_register(path,hole,samples,person,day):
-    book=Workbook()
-    sheet=book.active
-    sheet.title="采样登记表"
-    sheet.append(("序号","样品编号","自（m）","至（m）","样长（m）","岩心长（m）","轴夹角","化验号","Au","Cu","岩（矿）石名称","采样人","采样日期","重量","袋数"))
-    for i,(s,first,last,rock) in enumerate(samples,1):
-        sheet.append((i,safe(f"{hole}-{s.key}"),s.start,s.end,round(s.end-s.start,8),s.core,s.angle,safe(s.assay),
-                      safe(s.gold),safe(s.copper),safe(rock),safe(person),day,None,None))
-        sheet.cell(i+1,13).number_format="yyyy-mm-dd"
-    format_table(sheet)
-    sheet.auto_filter.ref=sheet.dimensions
-    book.save(path)
+def core_formula(begin, end, run_count):
+    last = run_count + 1
+    start = f"'回次核对'!$B$2:$B${last}"
+    stop = f"'回次核对'!$C$2:$C${last}"
+    core = f"'回次核对'!$D$2:$D${last}"
 
+    def cumulative(depth):
+        return (
+            f"SUMPRODUCT(--({depth}>={stop}-{EPS}),{core})"
+            f"+SUMPRODUCT(--({depth}>{start}+{EPS}),--({depth}<{stop}-{EPS}),"
+            f"({depth}-{start})/({stop}-{start}+({stop}={start})),{core})"
+        )
+
+    return f"=({cumulative(end)})-({cumulative(begin)})"
+
+
+def make_register(path, hole, district, samples, runs):
+    book = load_workbook(ROOT / "templates" / "采样登记表.xlsx")
+    sheet = book.active
+    sheet["A2"] = f"项目（矿区）名称：{district}"
+    sheet["H2"] = f"钻孔编号：{hole}"
+    for i, (sample, _, _, rock) in enumerate(samples, 1):
+        r = i + 4
+        values = (
+            i, safe(sample.key), sample.start, sample.end, f"=D{r}-C{r}",
+            core_formula(f"C{r}", f"D{r}", len(runs)),
+            f"=IF(E{r}>0,F{r}/E{r}*100,0)", None, None, None, None, None, safe(rock),
+        )
+        sheet.row_dimensions[r].height = sheet.row_dimensions[5].height
+        for c in range(1, 16):
+            target = sheet.cell(r, c)
+            if r != 5:
+                target._style = copy(sheet.cell(5, c)._style)
+            if c <= len(values):
+                target.value = values[c-1]
+        sheet.cell(r, 7).number_format = "0.00"
+    trace = book.create_sheet("回次核对")
+    trace.append(("回次", "起深", "止深", "实测岩心长"))
+    for run in runs:
+        trace.append((int(run.key), run.start, run.end, run.core))
+    format_table(trace)
+    book.save(path)
 
 def make_pdf(path,hole,district,entries,layered,person,day):
     if PDF_FONT not in pdfmetrics.getRegisteredFontNames():
@@ -385,7 +401,7 @@ def generate(data,name,district,people,days,folder):
     make_excel(paths[0],hole,district,groups,people,days,runs)
     make_pdf(paths[1],hole,district,groups[0],True,people[0],days[0])
     make_pdf(paths[2],hole,district,groups[1],False,people[1],days[1])
-    make_register(paths[3],hole,groups[1],people[1],days[1])
+    make_register(paths[3],hole,district,groups[1],runs)
     layered_core = fsum(entry[-1] for entry in groups[0])
     measured_core = fsum(run.core for run in runs)
     delta = layered_core - measured_core
@@ -403,7 +419,7 @@ def generate(data,name,district,people,days,folder):
         f"样品签：{len(samples)} 张，A4 PDF {(len(samples)+17)//18} 页",
         f"采样登记表：{len(samples)} 条，样号唯一",
         f"样品岩性按起深所属层补取：{missing_rock} 条",
-        f"源资料缺少样品岩芯长：{missing_core} 条（登记表留空）",
+        f"源资料缺少样品岩芯长：{missing_core} 条（登记表按回次计算）",
         "",
         f"分层岩芯长合计：{layered_core:.2f} m",
         f"实测回次岩芯长合计：{measured_core:.2f} m",
