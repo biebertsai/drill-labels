@@ -9,6 +9,7 @@ from email.parser import BytesParser
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from io import BytesIO
+from math import fsum
 from pathlib import Path
 import os
 import tempfile
@@ -23,7 +24,7 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen.canvas import Canvas
 
-VERSION = "0.2.1"
+VERSION = "0.3.0"
 ROOT = Path(__file__).resolve().parent
 LIMIT = 20 * 1024 * 1024
 EPS = 1e-7
@@ -173,7 +174,7 @@ def calculate(runs, layers, samples):
             used[i] += length
         if not parts:
             raise InputError(f"第 {layer.key} 层没有对应回次")
-        layer_labels.append((layer, parts[0][0], parts[-1][0], parts[0][1], parts[-1][1]))
+        layer_labels.append((layer, parts[0][0], parts[-1][0], parts[0][1], parts[-1][1], fsum(length for _, length in parts)))
     if any(abs(u-r.core)>EPS for u,r in zip(used,runs)):
         raise InputError("分层分配后的岩心长与实测回次合计不一致")
     for sample in samples:
@@ -195,11 +196,11 @@ def date_text(d):
     return f"{d.year}年{d.month}月{d.day}日"
 
 
-def label_fields(hole, entry, layered, person, day):
+def label_fields(hole, district, entry, layered, person, day):
     rec, first, last, *extra = entry
     rock = rec.rock if layered else extra[0]
     lines = [
-        [("矿区名称", False), ("善邻矿段", True), ("孔号", False), (hole, True)],
+        [("矿区名称", False), (district, True), ("孔号", False), (hole, True)],
         [("层号" if layered else "样品编号", False), (rec.key if layered else f"{hole}-{rec.key}", True)],
         [("岩矿石名称", False), (rock, True)],
     ]
@@ -213,7 +214,7 @@ def label_fields(hole, entry, layered, person, day):
     return lines
 
 
-def make_excel(path, hole, groups, people, days, runs):
+def make_excel(path, hole, district, groups, people, days, runs):
     book = Workbook()
     book.remove(book.active)
     edge = Side(style="medium", color="000000")
@@ -228,7 +229,7 @@ def make_excel(path, hole, groups, people, days, runs):
             title=sheet.cell(r,c,"钻孔分层签" if layered else "钻孔岩矿心样品签")
             title.font=Font(name=FONT,size=10)
             title.alignment=Alignment(horizontal="center",vertical="center")
-            for j,fields in enumerate(label_fields(hole,entry,layered,people[n],days[n])):
+            for j,fields in enumerate(label_fields(hole, district,entry,layered,people[n],days[n])):
                 rr=r+(1,2,3,5,6,7)[j]
                 if j == 1:
                     slots=[(0,2),(2,6)]
@@ -296,13 +297,8 @@ def make_excel(path, hole, groups, people, days, runs):
     for r, (layer, *_) in enumerate(groups[0], 2):
         formula = f"=({cumulative(f'C{r}')})-({cumulative(f'B{r}')})"
         totals.append((safe(layer.key), layer.start, layer.end, safe(layer.rock), formula))
-    end = totals.max_row
-    totals.append(("分层岩心长合计", None, None, None, f"=SUM(E2:E{end})"))
-    totals.append(("实测回次岩心长合计", None, None, None, f"=SUM('回次核对'!D2:D{len(runs)+1})"))
-    totals.append(("差值（m）", None, None, None, f"=E{end+1}-E{end+2}"))
-    totals.append(("核对结果", None, None, None, f'=IF(ABS(E{end+3})<={EPS},"一致","不一致")'))
-    for row in range(2, end+4):
-        totals.cell(row, 5).number_format = "0.00"
+    for cell in totals["E"][1:]:
+        cell.number_format = "0.00"
     for sheet in (trace, source, totals):
         format_table(sheet)
     book.save(path)
@@ -336,7 +332,7 @@ def make_register(path,hole,samples,person,day):
     book.save(path)
 
 
-def make_pdf(path,hole,entries,layered,person,day):
+def make_pdf(path,hole,district,entries,layered,person,day):
     if PDF_FONT not in pdfmetrics.getRegisteredFontNames():
         font_path=Path(os.environ.get("WINDIR",r"C:\Windows"))/"Fonts"/"simsun.ttc"
         if not font_path.exists():
@@ -364,7 +360,7 @@ def make_pdf(path,hole,entries,layered,person,day):
         pdf.rect(left+.96,842.04-top-117.14,width-1.92,116.18)
         title="钻孔分层签" if layered else "钻孔岩矿心样品签"
         put((width-pdfmetrics.stringWidth(title,PDF_FONT,10))/2,12,title,10)
-        fields=label_fields(hole,entry,layered,person,day)
+        fields=label_fields(hole, district,entry,layered,person,day)
         for j,(y,slots) in enumerate(zip((27,41,63,85,100,114),(
                 ((3,45,95,119),width-123) if not layered else ((3,48,86,108),width-112),
                 ((3,48),width-55),
@@ -380,16 +376,45 @@ def make_pdf(path,hole,entries,layered,person,day):
     pdf.save()
 
 
-def generate(data,name,people,days,folder):
+def generate(data,name,district,people,days,folder):
     hole,runs,layers,samples=parse(data,name)
     if any(c in hole for c in '<>:"/\\|?*' ) or len(hole)>40 or not hole.strip('. '):
         raise InputError("钻孔编号含有无效文件名字符")
     groups=calculate(runs,layers,samples)
-    paths=[folder/f"{hole} {suffix}" for suffix in ("分层签与样品签.xlsx","分层签.pdf","样品签.pdf","采样登记表.xlsx")]
-    make_excel(paths[0],hole,groups,people,days,runs)
-    make_pdf(paths[1],hole,groups[0],True,people[0],days[0])
-    make_pdf(paths[2],hole,groups[1],False,people[1],days[1])
+    paths=[folder/f"{hole} {suffix}" for suffix in ("分层签、样品签、分层岩芯长.xlsx","分层签.pdf","样品签.pdf","采样登记表.xlsx","生成与核对报告.txt")]
+    make_excel(paths[0],hole,district,groups,people,days,runs)
+    make_pdf(paths[1],hole,district,groups[0],True,people[0],days[0])
+    make_pdf(paths[2],hole,district,groups[1],False,people[1],days[1])
     make_register(paths[3],hole,groups[1],people[1],days[1])
+    layered_core = fsum(entry[-1] for entry in groups[0])
+    measured_core = fsum(run.core for run in runs)
+    delta = layered_core - measured_core
+    missing_rock = sum(not sample.rock for sample in samples)
+    missing_core = sum(sample.core is None for sample in samples)
+    lines = [
+        f"钻孔标签生成与核对报告（v{VERSION}）",
+        f"矿段名称：{district}",
+        f"孔号：{hole}",
+        f"源数据库：{Path(name).name}",
+        f"编录：{people[0]}　{date_text(days[0])}",
+        f"采样：{people[1]}　{date_text(days[1])}",
+        f"回次：{len(runs)} 个，深度 {runs[0].start:.2f}–{runs[-1].end:.2f} m",
+        f"分层签：{len(layers)} 张，A4 PDF {(len(layers)+17)//18} 页",
+        f"样品签：{len(samples)} 张，A4 PDF {(len(samples)+17)//18} 页",
+        f"采样登记表：{len(samples)} 条，样号唯一",
+        f"样品岩性按起深所属层补取：{missing_rock} 条",
+        f"源资料缺少样品岩芯长：{missing_core} 条（登记表留空）",
+        "",
+        f"分层岩芯长合计：{layered_core:.2f} m",
+        f"实测回次岩芯长合计：{measured_core:.2f} m",
+        f"差值：{(0.0 if abs(delta)<=EPS else delta):.2f} m",
+        f"核对结果：{'一致' if abs(delta)<=EPS else '不一致'}",
+        "报告反映生成时的数据。若编辑 Excel 深度或回次数据，请重新生成报告。",
+        "",
+        "输出文件",
+        *(path.name for path in paths),
+    ]
+    paths[4].write_text("\n".join(lines)+"\n", encoding="utf-8-sig")
     return paths
 
 
@@ -407,9 +432,10 @@ label{{display:block;font-weight:600;margin-bottom:16px}}input{{display:block;wi
 .alert{{white-space:pre-wrap;background:#ffeded;color:#7e2424;padding:12px;border-radius:6px;margin-top:18px}}
 @media(max-width:540px){{main{{margin:0;padding:18px}}.grid{{grid-template-columns:1fr}}}}
 </style>
-<main><h1>钻孔标签</h1><p>上传一个钻孔数据库，下载标签 Excel、两份 A4 PDF 和采样登记表。</p>
+<main><h1>钻孔标签</h1><p>上传一个钻孔数据库，下载标签 Excel、两份 A4 PDF、采样登记表和核对报告。</p>
 {alert}<form method="post" enctype="multipart/form-data">
 <label>钻孔数据库<input type="file" name="database" accept=".xls,.xlsx" required></label>
+<label>矿段名称<input name="district" maxlength="40" required></label>
 <div class="grid"><label>编录人<input name="logger" maxlength="40" required></label>
 <label>编录日期<input type="date" name="logged" required></label>
 <label>采样人<input name="sampler" maxlength="40" required></label>
@@ -450,6 +476,9 @@ class Handler(BaseHTTPRequestHandler):
             parts={p.get_param("name",header="content-disposition"):p for p in message.iter_parts()}
             def value(key):
                 return parts[key].get_payload(decode=True).decode("utf-8").strip()
+            district=value("district")
+            if not district or len(district)>40 or any(ord(c)<32 for c in district):
+                raise InputError("矿段名称须为 1–40 个字符")
             people=(value("logger"),value("sampler"))
             if any(not p or len(p)>40 or any(ord(c)<32 for c in p) for p in people):
                 raise InputError("姓名须为 1–40 个字符")
@@ -457,7 +486,7 @@ class Handler(BaseHTTPRequestHandler):
             upload=parts["database"]
             buffer=BytesIO()
             with tempfile.TemporaryDirectory(prefix="drill-labels-") as tmp:
-                paths=generate(upload.get_payload(decode=True),upload.get_filename() or "",people,days,Path(tmp))
+                paths=generate(upload.get_payload(decode=True),upload.get_filename() or "",district,people,days,Path(tmp))
                 with ZipFile(buffer,"w") as archive:
                     for path in paths:
                         archive.write(path,path.name)
