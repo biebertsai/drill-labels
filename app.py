@@ -23,7 +23,7 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen.canvas import Canvas
 
-VERSION = "0.2.0"
+VERSION = "0.2.1"
 ROOT = Path(__file__).resolve().parent
 LIMIT = 20 * 1024 * 1024
 EPS = 1e-7
@@ -173,7 +173,7 @@ def calculate(runs, layers, samples):
             used[i] += length
         if not parts:
             raise InputError(f"第 {layer.key} 层没有对应回次")
-        layer_labels.append((layer, parts[0][0], parts[-1][0], parts[0][1], parts[-1][1], sum(length for _, length in parts)))
+        layer_labels.append((layer, parts[0][0], parts[-1][0], parts[0][1], parts[-1][1]))
     if any(abs(u-r.core)>EPS for u,r in zip(used,runs)):
         raise InputError("分层分配后的岩心长与实测回次合计不一致")
     for sample in samples:
@@ -279,8 +279,23 @@ def make_excel(path, hole, groups, people, days, runs):
                            safe(rec.rock if i==0 else extra[0]),first,last,*(extra[:2] if i==0 else [])))
     totals = book.create_sheet("分层岩心长")
     totals.append(("层号", "起深（m）", "止深（m）", "岩性", "岩心长（m）"))
-    for layer, _, _, _, _, length in groups[0]:
-        totals.append((safe(layer.key), layer.start, layer.end, safe(layer.rock), length))
+    run_end_row = len(runs) + 1
+    start = f"'回次核对'!$B$2:$B${run_end_row}"
+    stop = f"'回次核对'!$C$2:$C${run_end_row}"
+    core = f"'回次核对'!$D$2:$D${run_end_row}"
+
+    def cumulative(depth):
+        # A completed run contributes its measured core length. Subtracting
+        # cumulative values gives the remainder when a layer ends at a run boundary.
+        return (
+            f"SUMPRODUCT(--({depth}>={stop}-{EPS}),{core})"
+            f"+SUMPRODUCT(--({depth}>{start}+{EPS}),--({depth}<{stop}-{EPS}),"
+            f"({depth}-{start})/({stop}-{start}+({stop}={start})),{core})"
+        )
+
+    for r, (layer, *_) in enumerate(groups[0], 2):
+        formula = f"=({cumulative(f'C{r}')})-({cumulative(f'B{r}')})"
+        totals.append((safe(layer.key), layer.start, layer.end, safe(layer.rock), formula))
     end = totals.max_row
     totals.append(("分层岩心长合计", None, None, None, f"=SUM(E2:E{end})"))
     totals.append(("实测回次岩心长合计", None, None, None, f"=SUM('回次核对'!D2:D{len(runs)+1})"))
