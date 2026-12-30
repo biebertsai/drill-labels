@@ -23,6 +23,7 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen.canvas import Canvas
 
+VERSION = "0.2.0"
 ROOT = Path(__file__).resolve().parent
 LIMIT = 20 * 1024 * 1024
 EPS = 1e-7
@@ -172,7 +173,7 @@ def calculate(runs, layers, samples):
             used[i] += length
         if not parts:
             raise InputError(f"第 {layer.key} 层没有对应回次")
-        layer_labels.append((layer, parts[0][0], parts[-1][0], parts[0][1], parts[-1][1]))
+        layer_labels.append((layer, parts[0][0], parts[-1][0], parts[0][1], parts[-1][1], sum(length for _, length in parts)))
     if any(abs(u-r.core)>EPS for u,r in zip(used,runs)):
         raise InputError("分层分配后的岩心长与实测回次合计不一致")
     for sample in samples:
@@ -212,7 +213,7 @@ def label_fields(hole, entry, layered, person, day):
     return lines
 
 
-def make_excel(path, hole, groups, people, days, runs, layers):
+def make_excel(path, hole, groups, people, days, runs):
     book = Workbook()
     book.remove(book.active)
     edge = Side(style="medium", color="000000")
@@ -275,8 +276,19 @@ def make_excel(path, hole, groups, people, days, runs, layers):
     for i, group in enumerate(groups):
         for rec,first,last,*extra in group:
             source.append(("分层" if i==0 else "样品",safe(rec.key),rec.start,rec.end,
-                           safe(rec.rock if i==0 else extra[0]),first,last,*(extra if i==0 else [])))
-    for sheet in (trace,source):
+                           safe(rec.rock if i==0 else extra[0]),first,last,*(extra[:2] if i==0 else [])))
+    totals = book.create_sheet("分层岩心长")
+    totals.append(("层号", "起深（m）", "止深（m）", "岩性", "岩心长（m）"))
+    for layer, _, _, _, _, length in groups[0]:
+        totals.append((safe(layer.key), layer.start, layer.end, safe(layer.rock), length))
+    end = totals.max_row
+    totals.append(("分层岩心长合计", None, None, None, f"=SUM(E2:E{end})"))
+    totals.append(("实测回次岩心长合计", None, None, None, f"=SUM('回次核对'!D2:D{len(runs)+1})"))
+    totals.append(("差值（m）", None, None, None, f"=E{end+1}-E{end+2}"))
+    totals.append(("核对结果", None, None, None, f'=IF(ABS(E{end+3})<={EPS},"一致","不一致")'))
+    for row in range(2, end+4):
+        totals.cell(row, 5).number_format = "0.00"
+    for sheet in (trace, source, totals):
         format_table(sheet)
     book.save(path)
 
@@ -359,7 +371,7 @@ def generate(data,name,people,days,folder):
         raise InputError("钻孔编号含有无效文件名字符")
     groups=calculate(runs,layers,samples)
     paths=[folder/f"{hole} {suffix}" for suffix in ("分层签与样品签.xlsx","分层签.pdf","样品签.pdf","采样登记表.xlsx")]
-    make_excel(paths[0],hole,groups,people,days,runs,layers)
+    make_excel(paths[0],hole,groups,people,days,runs)
     make_pdf(paths[1],hole,groups[0],True,people[0],days[0])
     make_pdf(paths[2],hole,groups[1],False,people[1],days[1])
     make_register(paths[3],hole,groups[1],people[1],days[1])
@@ -447,6 +459,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     parser=argparse.ArgumentParser()
+    parser.add_argument("--version", action="version", version=VERSION)
     parser.add_argument("--port",type=int,default=8765)
     parser.add_argument("--no-browser",action="store_true")
     args=parser.parse_args()
